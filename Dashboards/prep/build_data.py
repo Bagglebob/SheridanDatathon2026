@@ -1,0 +1,121 @@
+"""Build Dashboards/data/data.js from the raw challenge CSVs (run once; the dashboard itself computes nothing).
+
+    python Dashboards/prep/build_data.py [path/to/csvs]
+
+Every grouping follows Dashboards/prep/EDA.ipynb:
+- defaulted: the dataset's own column (status B or D)
+- joint: the account has 2 people in dispositions.csv
+- below zero: any day below zero in the months BEFORE the loan started
+- loan amount: 10 equal-count bands (pd.qcut, q=10)
+- statement frequency and loan length: straight from accounts.csv and loans.csv
+"""
+import json
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+# Default: the repo's own tangerine/data folder
+DATA = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT.parent / "tangerine" / "data"
+
+# Short keys for the dashboard, so each loan row stays small
+FREQ = {"monthly statement": "monthly", "weekly statement": "weekly", "statement after each transaction": "per_tx"}
+FIELDS = ["account_id", "defaulted", "status", "joint", "below_zero", "amount_band", "freq", "duration_months", "amount"]
+
+
+def load_tables(data_dir):
+    """Read only the CSVs the EDA used for its findings."""
+    return {
+        "loans": pd.read_csv(data_dir / "loans.csv"),
+        "acc": pd.read_csv(data_dir / "accounts.csv"),
+        "disp": pd.read_csv(data_dir / "dispositions.csv"),
+        "dist": pd.read_csv(data_dir / "districts.csv"),
+        "monthly": pd.read_csv(data_dir / "monthly_summary.csv"),
+    }
+
+
+def months_before_loan(loans, monthly):
+    """Monthly rows for each loan's account, keeping only months before the loan started."""
+    months = monthly.merge(loans[["account_id", "loan_start"]], on="account_id", how="inner")
+    # Strict < drops the loan's own month, which is partly after the loan started ("2022-01-03" → "2022-01")
+    before_loan = months["month"] < months["loan_start"].str[:7]
+    return months[before_loan]
+
+
+def add_groupings(t):
+    """One row per loan, with every trait the dashboard groups by."""
+    L = t["loans"].copy()  # copy so the original loans table is left untouched
+    people = t["disp"].groupby("account_id").size()
+    L["joint"] = L["account_id"].map(people) == 2
+    days_below = months_before_loan(L, t["monthly"]).groupby("account_id")["days_below_zero"].sum()
+    # An account with no months before its loan counts as never below zero (same as the EDA's left merge)
+    L["below_zero"] = L["account_id"].map(days_below).fillna(0) > 0
+    L["amount_band"] = pd.qcut(L["amount"], q=10, labels=False)  # band 0 = smallest loans, 9 = biggest
+    freq = t["acc"].set_index("account_id")["frequency"].map(FREQ)
+    L["freq"] = L["account_id"].map(freq)
+    return L
+
+
+def amount_band_names(L):
+    """Name each band by the smallest and largest loan in it, e.g. "$3k–22k"."""
+    ranges = L.groupby("amount_band")["amount"].agg(["min", "max"])
+    names = []
+    for low, high in zip(ranges["min"], ranges["max"]):
+        names.append(f"${low / 1000:.0f}k–{high / 1000:.0f}k")
+    return names
+
+
+def region_counts(joint_loans, t):
+    """How many joint-account loans sit in each region (EDA: spread across all 8)."""
+    district = t["acc"].set_index("account_id")["district_id"]
+    region = t["dist"].set_index("district_id")["region"]
+    regions = joint_loans["account_id"].map(district).map(region)
+    return {name: int(n) for name, n in regions.value_counts().items()}
+
+
+def joint_context(L, t):
+    """Numbers for the joint step: money in before the loan, and where joint loans are."""
+    before = months_before_loan(L, t["monthly"])
+    avg_money_in = L["account_id"].map(before.groupby("account_id")["money_in"].mean())
+    medians = avg_money_in.groupby(L["joint"]).median()
+    return {
+        "median_money_in": {"solo": int(round(medians[False])), "joint": int(round(medians[True]))},
+        "regions": region_counts(L[L["joint"]], t),
+    }
+
+
+def loan_rows(L):
+    """One small list per loan, defaulted first so the dashboard stacks orange dots at the bottom."""
+    ordered = L.sort_values(["defaulted", "account_id"], ascending=[False, True])
+    rows = ordered[FIELDS].copy()
+    rows["joint"] = rows["joint"].astype(int)  # 0/1 instead of true/false keeps data.js short
+    rows["below_zero"] = rows["below_zero"].astype(int)
+    return rows.to_dict("split")["data"]
+
+
+def build_output(L, t):
+    status = L["status"].value_counts()
+    return {
+        "totals": {"loans": len(L), "defaulted": int(L["defaulted"].sum()),
+                   "B": int(status["B"]), "D": int(status["D"])},
+        "loanFields": FIELDS,
+        "loans": loan_rows(L),
+        "amountBands": amount_band_names(L),
+        "joint": joint_context(L, t),
+    }
+
+
+def main():
+    t = load_tables(DATA)
+    L = add_groupings(t)
+    out = build_output(L, t)
+    dest = ROOT / "data" / "data.js"
+    dest.parent.mkdir(exist_ok=True)
+    dest.write_text("// generated by prep/build_data.py - do not edit by hand\nwindow.DATA = " + json.dumps(out) + ";\n", encoding="utf-8")
+    print("wrote", dest, f"({dest.stat().st_size / 1024:.0f} KB)")
+    print(json.dumps({k: out[k] for k in ["totals", "amountBands", "joint"]}, indent=1))
+
+
+if __name__ == "__main__":
+    main()

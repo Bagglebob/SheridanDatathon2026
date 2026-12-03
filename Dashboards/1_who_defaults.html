@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Who Really Defaults</title>
+<link rel="stylesheet" href="shared/story.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <a class="crumb" href="index.html">← All dashboards</a>
+    <button id="theme" class="theme-btn"></button>
+  </div>
+  <h1>Who really defaults?</h1>
+  <p class="lede">Each dot is one real loan from <code>loans.csv</code>. As you step through, the same 682 dots
+    regroup by a different trait of the loan or its account, so you can watch where the 76 defaults land.</p>
+
+  <div class="stage">
+    <aside class="panel narrative">
+      <div id="narrative-content" class="fade-swap"></div>
+      <div class="controls">
+        <div class="btns">
+          <button id="prev" class="btn">← Back</button>
+          <button id="play" class="btn">▶ Play</button>
+          <button id="next" class="btn primary">Next →</button>
+          <span id="counter" class="counter"></span>
+        </div>
+        <div id="dots" class="dots"></div>
+        <div class="hint">← → keys to step · Space to autoplay · hover any dot or column</div>
+      </div>
+    </aside>
+
+    <section class="panel chart-card">
+      <div class="chart-head">
+        <div id="chart-title" class="chart-title"></div>
+        <div id="legend" class="legend"></div>
+      </div>
+      <svg id="viz" class="viz" viewBox="0 0 900 580" role="img" aria-label="Unit chart of 682 loans grouped by account trait"></svg>
+      <details class="extra"><summary>Show the numbers for this view as a table</summary><div id="table"></div></details>
+    </section>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<script src="data/data.js"></script>
+<script src="shared/story.js"></script>
+<script>
+const D = window.DATA, S = Story;
+// Field order comes from D.loanFields: account_id, defaulted, status, joint, below_zero, amount_band, freq, duration_months, amount
+const loans = D.loans.map(r => ({ id: r[0], bad: r[1], status: r[2], joint: r[3], neg: r[4], band: r[5], freq: r[6], months: r[7], amount: r[8] }));
+const STATUS = { A: "A · finished, repaid", B: "B · finished, NOT repaid", C: "C · running, on track", D: "D · running, behind" };
+const FREQ = { monthly: "Monthly statement", weekly: "Weekly statement", per_tx: "Statement after every transaction" };
+const BANDS = D.amountBands;   // e.g. "$3k–22k", smallest band first
+
+/* ---------- groupings: each step regroups the same dots ---------- */
+const GROUPINGS = {
+  all:      { title: "All 682 loans", keys: ["All loans"], key: () => "All loans" },
+  duration: { title: "Loan length (months)", keys: [12, 24, 36, 48, 60], key: d => d.months,
+              names: { 12: "12 months", 24: "24 months", 36: "36 months", 48: "48 months", 60: "60 months" } },
+  freq:     { title: "Statement frequency chosen at account opening", keys: ["monthly", "weekly", "per_tx"], key: d => d.freq,
+              names: { monthly: "Monthly", weekly: "Weekly", per_tx: "After every transaction" } },
+  amount:   { title: "Loan amount, in 10 groups of about 68 loans each", keys: BANDS.map((_, i) => i), key: d => d.band,
+              names: Object.fromEntries(BANDS.map((b, i) => [i, b])) },
+  joint:    { title: "Solo vs. joint accounts", keys: ["Solo account", "Joint account"], key: d => d.joint ? "Joint account" : "Solo account" },
+  balance:  { title: "Did the balance go below zero before the loan started?", keys: ["solo_ok", "solo_neg", "joint"],   // joint stays on the right, as in the step before
+              key: d => d.joint ? "joint" : (d.neg ? "solo_neg" : "solo_ok"),
+              names: { joint: "Joint · never below zero", solo_ok: "Solo · never below zero", solo_neg: "Solo · below zero" } },
+};
+
+function groupStats(g) {
+  return g.keys.map(k => {
+    const m = loans.filter(d => g.key(d) === k);
+    const bad = m.filter(d => d.bad).length;
+    return { key: k, name: (g.names && g.names[k]) || k, n: m.length, bad, rate: m.length ? bad / m.length : 0 };
+  });
+}
+const R = Object.fromEntries(Object.entries(GROUPINGS).map(([k, g]) => [k, Object.fromEntries(groupStats(g).map(s => [s.key, s]))]));
+const T = D.totals, J = D.joint;
+const BASE_RATE = T.defaulted / T.loans;
+const TOP = R.amount[BANDS.length - 1], BOTTOM = R.amount[0];   // biggest and smallest loan bands
+const regionCounts = Object.values(J.regions);
+// How many of the "solo, below zero" loans are D (still running, behind) rather than B (finished unpaid)
+const negStillRunning = loans.filter(d => !d.joint && d.neg && d.status === "D").length;
+const money = v => "$" + v.toLocaleString();
+const longLoanRates = [24, 36, 48, 60].map(m => R.duration[m].rate);   // everything except the 12-month loans
+
+/* ---------- the story ---------- */
+const steps = [
+  { g: "all", kicker: "The starting line",
+    title: `${T.loans} loans. ${T.defaulted} of them defaulted.`,
+    body: `<p>Every dot is a loan. <b>Orange</b> means defaulted, using the dataset's own definition: status <b>B</b> (finished, not repaid: ${T.B} loans) or <b>D</b> (still running, behind on payments: ${T.D} loans). Some D borrowers may still catch up. <b>Blue</b> means repaid or on track.</p>
+           <p>Each step sorts the same dots by one trait and asks: does the default rate change?</p>`,
+    stats: [{ v: String(T.defaulted), l: "defaulted loans", c: "--s2" }, { v: S.pct(BASE_RATE), l: "overall default rate" }],
+    change: "Nothing yet. All the dots sit in one block, with the orange ones stacked at the bottom so you can see how much of the block they fill." },
+
+  { g: "duration", kicker: "Not every column tells a story",
+    title: "Loan length barely matters.",
+    body: `<p>24, 36, 48 and 60-month loans all default about <b>${S.pct(d3.min(longLoanRates))}–${S.pct(d3.max(longLoanRates))}</b> of the time. Only 12-month loans are a little lower, at <b>${S.pct(R.duration[12].rate)}</b>.</p>
+           <p>The line is basically flat, so loan length shows no clear link to default.</p>`,
+    stats: [{ v: S.pct(R.duration[12].rate), l: "12 months" }, { v: S.pct(R.duration[60].rate), l: "60 months" }],
+    change: "Five columns of about the same size. The rate bars above them are almost the same length." },
+
+  { g: "freq", kicker: "Small groups mislead",
+    title: "A statement after every transaction looks risky, but the group is tiny.",
+    body: `<p>When opening an account, customers choose how often they get statements. Those who chose <b>after every transaction</b> defaulted <b>${R.freq.per_tx.bad} of ${R.freq.per_tx.n}</b> times (${S.pct(R.freq.per_tx.rate)}).</p>
+           <p>But only ${R.freq.per_tx.n} loans are in that group, too few to confirm a link. Monthly and weekly have more defaults in total (${R.freq.monthly.bad} and ${R.freq.weekly.bad}) but lower rates.</p>`,
+    stats: [{ v: S.pct(R.freq.per_tx.rate), l: `after every transaction (${R.freq.per_tx.n} loans)`, c: "--s2" }, { v: S.pct(R.freq.monthly.rate), l: `monthly (${R.freq.monthly.n} loans)`, c: "--s1" }],
+    change: `The right-hand column is small (only ${R.freq.per_tx.n} dots), so a handful of orange dots is enough to make its rate bar the longest.` },
+
+  { g: "amount", kicker: "A real pattern",
+    title: "Bigger loans default more often.",
+    body: `<p>Loans are sorted by amount and cut into 10 groups of about 68 each. The smallest (${BOTTOM.name}): <b>${BOTTOM.bad} of ${BOTTOM.n}</b> defaulted. The biggest (${TOP.name}): <b>${TOP.bad} of ${TOP.n}</b>.</p>
+           <p>Yet even in the biggest group, <b>${S.pct(1 - TOP.rate, 0)}</b> of borrowers did not default. A rule like "big loan = risky" would wrongly flag most of them.</p>`,
+    stats: [{ v: S.pct(BOTTOM.rate, 0), l: `smallest loans (${BOTTOM.name})`, c: "--s1" }, { v: S.pct(TOP.rate, 0), l: `biggest loans (${TOP.name})`, c: "--s2" }],
+    change: "Ten columns, smallest loans on the left. The rate bars are longest in the two right-hand columns.",
+    note: "A link, not a cause. Each group holds the same number of loans, so the top group covers a much wider range of amounts. Bigger loans also mean bigger monthly payments (amount = months × payment), so the two can't be pulled apart here." },
+
+  { g: "joint", kicker: "A pattern with no explanation yet",
+    title: `0 of ${R.joint["Joint account"].n} joint-account loans defaulted.`,
+    body: `<p>A <b>joint</b> account has a second person on it (an authorized user). Every one of the ${T.defaulted} defaults is on a solo account.</p>
+           <p>It isn't explained by more money coming in: before the loan, the median account took in about <b>${money(J.median_money_in.joint)}</b> a month on joint accounts vs <b>${money(J.median_money_in.solo)}</b> on solo ones. It isn't one region either: joint loans are spread across all ${regionCounts.length} regions (${Math.min(...regionCounts)}–${Math.max(...regionCounts)} each).</p>
+           <p>Why is still unknown. A joint account could be two earners, or one earner and a dependent.</p>`,
+    stats: [{ v: S.pct(R.joint["Solo account"].rate), l: "solo default rate", c: "--s2" }, { v: S.pct(R.joint["Joint account"].rate), l: "joint default rate", c: "--s1" }],
+    change: `The dots split into two columns. <b>All ${T.defaulted} orange dots</b> went left into Solo. The Joint column is entirely blue.`,
+    note: "A perfect 0% is suspiciously clean. It's a reason to dig deeper, not proof that a second person makes a loan safe." },
+
+  { g: "balance", kicker: "The clearest pattern",
+    title: "Every solo account that dipped below zero before its loan defaulted.",
+    body: `<p>Only months <b>before</b> each loan started are counted, so the loan itself can't have caused the dip.</p>
+           <p><b>${R.balance.solo_neg.bad} of ${R.balance.solo_neg.n}</b> solo loans whose balance went below zero defaulted. Of the other solo loans, <b>${R.balance.solo_ok.bad} of ${R.balance.solo_ok.n}</b> defaulted. No joint account went below zero before its loan.</p>`,
+    stats: [{ v: S.pct(R.balance.solo_neg.rate, 0), l: "solo, below zero", c: "--s2" }, { v: S.pct(R.balance.solo_ok.rate), l: "solo, never below zero", c: "--s1" }],
+    change: `The solo column splits in two. The small middle column is entirely orange: it holds ${R.balance.solo_neg.bad} of the ${T.defaulted} defaults.`,
+    note: `${negStillRunning} of these ${R.balance.solo_neg.n} loans are status D (still running, behind on payments), so "defaulted" here means failed to repay or fell behind. 100% of a small group is suspiciously clean, just like the joint 0%.` },
+
+  { g: "all", kicker: "Patterns, not verdicts",
+    title: "The data shows what goes together with default, not what causes it.",
+    body: `<p>Bigger loans, solo accounts and a dip below zero before the loan all go together with more defaults. Loan length and statement choice show no clear link.</p>
+           <p>None of it says why. Job loss, illness and family situations aren't in any column. A pattern can help a bank ask better questions, but it shouldn't decide who a person is.</p>`,
+    stats: [{ v: S.pct(1 - BASE_RATE, 0), l: "of all borrowers did not default", c: "--s1" }],
+    change: "The dots come back together into one block." },
+];
+
+/* ---------- chart ---------- */
+const W = 900, H = 580, M = { l: 24, r: 24, top: 120, bottom: 54 };
+const svg = d3.select("#viz");
+const base = H - M.bottom;
+svg.append("line").attr("class", "baseline").attr("x1", M.l).attr("x2", W - M.r).attr("y1", base + 4).attr("y2", base + 4)
+   .style("stroke", "var(--axis)");
+const gDots = svg.append("g");
+const gLabels = svg.append("g");
+
+const dots = gDots.selectAll("circle").data(loans, d => d.id).join("circle")
+  .attr("cx", W / 2).attr("cy", base).attr("r", 0)
+  .style("fill", d => d.bad ? "var(--s2)" : "var(--s1)")
+  .style("stroke", "var(--surface)").style("stroke-width", 1)
+  .on("mousemove", (ev, d) => S.tip.show(
+    `<div class="t">Account ${d.id}</div>
+     <div class="r">Loan: ${STATUS[d.status]}</div>
+     <div class="r">${money(Math.round(d.amount))} over ${d.months} months</div>
+     <div class="r">${d.joint ? "Joint" : "Solo"} account · ${FREQ[d.freq].toLowerCase()}</div>
+     <div class="r">Below zero before the loan: <b>${d.neg ? "yes" : "no"}</b></div>`, ev))
+  .on("mouseleave", S.tip.hide);
+
+function layout(gName) {
+  const g = GROUPINGS[gName], stats = groupStats(g), k = g.keys.length;
+  const colW = (W - M.l - M.r) / k, availH = base - M.top;
+  let s = 15, cols;
+  for (; s > 6; s -= 0.5) {                    // largest dot spacing where every group still fits
+    cols = Math.floor((colW - 28) / s);
+    if (d3.max(stats, t => Math.ceil(t.n / cols)) * s <= availH) break;
+  }
+  const pos = new Map(), groups = [];
+  stats.forEach((t, gi) => {
+    const x0 = M.l + gi * colW + (colW - cols * s) / 2;
+    const members = loans.filter(d => g.key(d) === t.key);   // already ordered: defaulted first
+    members.forEach((d, j) => pos.set(d.id, { x: x0 + (j % cols) * s + s / 2, y: base - Math.floor(j / cols) * s - s / 2 }));
+    const rows = Math.ceil(t.n / cols);
+    groups.push({ ...t, cx: M.l + gi * colW + colW / 2, top: base - rows * s, colW });
+  });
+  return { pos, groups, r: s * 0.4 };
+}
+
+// Rate bars fill their track at 50%; the track shrinks when columns are narrow (10 loan-amount groups)
+const trackW = d => Math.min(120, d.colW - 16);
+const rateW = d => trackW(d) * Math.min(d.rate, 0.5) / 0.5;
+// Narrow columns get a smaller rate and a shorter count ("15/69" instead of "15 of 69 defaulted")
+const isNarrow = d => d.colW < 120;
+const countText = d => isNarrow(d) ? `${d.bad}/${d.n}` : `${d.bad} of ${d.n} defaulted`;
+
+function render(i) {
+  const st = steps[i], gName = st.g, { pos, groups, r } = layout(gName);
+  S.chartTitle(GROUPINGS[gName].title);
+  S.legend([["--s2", "Defaulted (B or D)"], ["--s1", "Repaid or on track (A or C)"]]);
+
+  dots.transition().duration(S.T).ease(S.ease)
+    .delay((d, j) => S.T ? (j % 120) * 3 : 0)
+    .attr("cx", d => pos.get(d.id).x).attr("cy", d => pos.get(d.id).y).attr("r", r);
+
+  const lab = gLabels.selectAll("g.grp").data(groups, d => gName + d.key);
+  lab.exit().transition().duration(S.T / 3).style("opacity", 0).remove();
+  const enter = lab.enter().append("g").attr("class", "grp").style("opacity", 0);
+  enter.append("text").attr("class", "big rate").attr("text-anchor", "middle").style("font-size", "26px");
+  enter.append("text").attr("class", "sub count").attr("text-anchor", "middle");
+  enter.append("rect").attr("class", "track").attr("height", 6).attr("rx", 3).style("fill", "var(--grid)");
+  enter.append("rect").attr("class", "bar").attr("height", 6).attr("rx", 3).style("fill", "var(--s2)").attr("width", 0);
+  enter.append("text").attr("class", "lbl name").attr("text-anchor", "middle").style("font-weight", 600);
+  enter.append("rect").attr("class", "hit").style("fill", "transparent");
+
+  const all = enter.merge(lab);
+  all.select(".name").attr("x", d => d.cx).attr("y", base + 26).text(d => d.name);
+  all.select(".rate").attr("x", d => d.cx).attr("y", d => d.top - 40).style("font-size", d => isNarrow(d) ? "18px" : "26px")
+     .text(d => S.pct(d.rate, isNarrow(d) ? 0 : 1));
+  all.select(".count").attr("x", d => d.cx).attr("y", d => d.top - 22).text(countText);
+  all.select(".track").attr("x", d => d.cx - trackW(d) / 2).attr("y", d => d.top - 14).attr("width", trackW);
+  all.select(".bar").attr("x", d => d.cx - trackW(d) / 2).attr("y", d => d.top - 14)
+     .transition().delay(S.T * 0.8).duration(S.T).attr("width", rateW);
+  all.select(".hit").attr("x", d => d.cx - d.colW / 2).attr("y", 0).attr("width", d => d.colW).attr("height", d => d.top - 6)
+     .on("mousemove", (ev, d) => S.tip.show(`<div class="t">${d.name}</div><div class="r">${d.n} loans · ${d.bad} defaulted</div><div class="r">Default rate <b>${S.pct(d.rate)}</b> (overall ${S.pct(BASE_RATE)})</div>`, ev))
+     .on("mouseleave", S.tip.hide);
+  all.transition().delay(S.T * 0.7).duration(S.T / 2).style("opacity", 1);
+
+  document.querySelector("#table").innerHTML =
+    `<table class="data"><tr><th>${GROUPINGS[gName].title}</th><th>Loans</th><th>Defaulted</th><th>Default rate</th></tr>` +
+    groups.map(g => `<tr><td>${g.name}</td><td>${g.n}</td><td>${g.bad}</td><td>${S.pct(g.rate)}</td></tr>`).join("") + "</table>";
+}
+
+S.initTheme();
+S.start({ steps, render });
+</script>
+</body>
+</html>

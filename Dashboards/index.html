@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Who Defaults on a Loan</title>
+<link rel="stylesheet" href="shared/story.css">
+<style>
+  .hero-stats { display: flex; gap: 28px; flex-wrap: wrap; margin: 6px 0 26px; }
+  .hero-stats .v { font-size: 30px; font-weight: 650; line-height: 1.1; }
+  .hero-stats .l { font-size: 13px; color: var(--muted); }
+  .card .kicker { color: var(--s2); }
+  .notes { margin-top: 28px; padding: 18px 22px; }
+  .notes h2 { font-size: 17px; margin: 0 0 8px; }
+  .notes ul { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: 14px; }
+  .notes li { margin-bottom: 6px; }
+  .how { color: var(--ink-2); font-size: 14px; margin: 0 0 18px; }
+  kbd { border: 1px solid var(--ring); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-size: 12px; background: var(--surface); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <span class="crumb">Sheridan Datathon 2026 · Tangerine: Resilience Rewired · Team CTRL + ALT + WIN</span>
+    <button id="theme" class="theme-btn"></button>
+  </div>
+  <h1>Who defaults on a loan?</h1>
+  <p class="lede">A guided story built from my exploratory analysis of the challenge's bank data, redone by hand after the hackathon.
+    The chart moves one step at a time, and the panel beside it explains what just changed.</p>
+  <div class="hero-stats" id="hero"></div>
+  <p class="how">Click the story, then use <b>Next</b> or the <kbd>→</kbd> key. <kbd>Space</kbd> autoplays. Hover any mark for details. Every step has a table view.</p>
+
+  <div class="cards">
+    <a class="panel card" href="1_who_defaults.html">
+      <div class="kicker">Patterns, not verdicts</div>
+      <h3>Who really defaults?</h3>
+      <p>682 real loans as dots. Watch the 76 defaults regroup as we sort by loan length, statement choice, loan amount, joint accounts and balance history.</p>
+      <ul id="card-points"></ul>
+      <div class="go">Open story →</div>
+    </a>
+  </div>
+
+  <section class="panel notes">
+    <h2>Data notes</h2>
+    <ul id="notes"></ul>
+  </section>
+</div>
+<script src="data/data.js"></script>
+<script src="shared/story.js"></script>
+<script>
+  const D = window.DATA, T = D.totals;
+  const F = D.loanFields, rows = D.loans.map(r => Object.fromEntries(F.map((f, i) => [f, r[i]])));
+  const jointLoans = rows.filter(r => r.joint);
+  document.getElementById("hero").innerHTML = [
+    [T.loans, "loans"], [T.defaulted, "defaulted loans"], [jointLoans.length, "loans on joint accounts"],
+  ].map(([v, l]) => `<div><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+
+  // Card bullet points, counted from data.js so they always match the story
+  const soloNeg = rows.filter(r => !r.joint && r.below_zero);
+  const jointBad = jointLoans.filter(r => r.defaulted).length;
+  const soloNegBad = soloNeg.filter(r => r.defaulted).length;
+  document.getElementById("card-points").innerHTML =
+    `<li>${jointBad} of ${jointLoans.length} joint-account loans defaulted</li>` +
+    `<li>${soloNegBad} of ${soloNeg.length} solo loans that dipped below zero beforehand defaulted</li>`;
+
+  document.getElementById("notes").innerHTML = [
+    `Every number is rebuilt from the raw CSVs by <code>prep/build_data.py</code>, which follows the definitions in <code>prep/EDA.ipynb</code>. The dashboard itself computes nothing.`,
+    `<b>Default</b> follows the dataset's own column: status B (finished, not repaid: ${T.B} loans) or D (still running, behind on payments: ${T.D} loans). Some D borrowers may still catch up.`,
+    `<b>Before the loan:</b> balance and income figures use only months before each loan started, so the loan itself can't affect them.`,
+    `<b>Caveat:</b> these are associations, not causes, and some groups are small. A 0% or 100% result is a reason to look closer, not proof.`,
+  ].map(t => `<li>${t}</li>`).join("");
+  Story.initTheme();
+</script>
+</body>
+</html>
